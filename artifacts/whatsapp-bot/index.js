@@ -20,6 +20,7 @@ const arcCloudInterface = new ArcCloudInterface();
 
 // ─── Chromium path resolution ─────────────────────────────────────────────────
 function resolveChromiumPath() {
+    // 1. Explicit env vars (highest priority — set externally if needed)
     const envPaths = [
         process.env.PUPPETEER_EXECUTABLE_PATH,
         process.env.CHROME_BIN,
@@ -29,47 +30,23 @@ function resolveChromiumPath() {
         if (p && fs.existsSync(p)) return p;
     }
 
-    const windowsPaths = [
-        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    ];
-    for (const p of windowsPaths) {
-        if (fs.existsSync(p)) return p;
-    }
-
-    const linuxPaths = [
-        '/usr/bin/chromium-browser',
-        '/usr/bin/chromium',
+    // 2. Standard Linux / Windows paths
+    const knownPaths = [
         '/usr/bin/google-chrome',
         '/usr/bin/google-chrome-stable',
-        '/usr/local/bin/chromium-browser',
+        '/usr/bin/chromium-browser',
+        '/usr/bin/chromium',
         '/usr/local/bin/chromium',
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     ];
-    for (const p of linuxPaths) {
+    for (const p of knownPaths) {
         if (fs.existsSync(p)) return p;
     }
 
-    // Nix store search
-    const nixBase = '/nix/store';
-    if (fs.existsSync(nixBase)) {
-        try {
-            const entries = fs.readdirSync(nixBase);
-            for (const entry of entries) {
-                if (entry.includes('chromium')) {
-                    const candidate = path.join(nixBase, entry, 'bin', 'chromium');
-                    if (fs.existsSync(candidate)) return candidate;
-                }
-            }
-        } catch (_) {}
-    }
-
-    // Puppeteer bundled browser
-    try {
-        const puppeteer = require('puppeteer');
-        const p = puppeteer.executablePath();
-        if (p && fs.existsSync(p)) return p;
-    } catch (_) {}
+    // NOTE: Nix store scan intentionally omitted — /nix/store has 100k+ entries
+    // and readdirSync blocks startup for minutes. Set PUPPETEER_EXECUTABLE_PATH
+    // env var instead (e.g. to the chromium binary found in /nix/store/...).
 
     return null;
 }
@@ -281,8 +258,22 @@ const client = new Client({
             '--disable-gpu',
             '--no-first-run',
             '--disable-extensions',
+            // Speed-up flags — reduce background work Chrome does on startup
+            '--disable-background-networking',
+            '--disable-background-timer-throttling',
+            '--disable-client-side-phishing-detection',
+            '--disable-default-apps',
+            '--disable-hang-monitor',
+            '--disable-popup-blocking',
+            '--disable-prompt-on-repost',
+            '--disable-sync',
+            '--disable-translate',
+            '--metrics-recording-only',
+            '--no-pings',
+            '--safebrowsing-disable-auto-update',
+            '--mute-audio',
         ],
-        timeout: 60000,
+        timeout: 120000, // 2 min — WhatsApp Web can be slow to initialize
     },
 });
 
@@ -356,6 +347,14 @@ client.on('message_create', async (message) => {
 client.on('message', async (message) => {
     if (message.fromMe) return;
     if (message.isStatus) return;
+
+    // Always log incoming messages to console for monitoring
+    const senderRaw = message.author || message.from || 'unknown';
+    const sender = normalizeChatId(senderRaw);
+    const preview = message.hasMedia
+        ? `[MEDIA: ${message.type}]`
+        : (message.body || '').substring(0, 120);
+    console.log(`[MSG] from=${sender} | ${preview}`);
 
     const anyModeActive = isQuizMode || isStealthMode || isBTMode || isIDMode;
     if (!anyModeActive) return;
