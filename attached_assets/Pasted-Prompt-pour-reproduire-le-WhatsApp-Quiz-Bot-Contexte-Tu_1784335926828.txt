@@ -1,0 +1,429 @@
+Prompt pour reproduire le WhatsApp Quiz Bot
+Contexte : Tu es un développeur Node.js expert. Tu dois créer un bot WhatsApp qui répond automatiquement aux questions de quiz (notamment sur les animes/mangas), avec des modes spéciaux pour l'identification de musique (audio → anime) et d'images (personnage/œuvre).
+────────────────────────────────────────────────────────────────────────────────
+📦 Stack technique
+- Langage : Node.js (JavaScript, pas TypeScript)
+- Framework WhatsApp :  whatsapp-web.js  avec  LocalAuth  (stratégie d'authentification locale)
+- IA : Google Gemini API (modèle  gemini-3.1-flash-lite-preview  ou configurable)
+- Base de données : MongoDB pour journaliser les interactions
+- Identification musicale : API ArcCloud (AcrCloud) pour reconnaître les chansons à partir de fichiers audio
+- QR Code :  qrcode-terminal  pour afficher le QR de connexion WhatsApp dans le terminal
+- Variables d'environnement :  dotenv 
+────────────────────────────────────────────────────────────────────────────────
+📁 Structure des fichiers à créer
+whatsapp-quiz-bot/
+├── index.js                    # Point d'entrée principal
+├── package.json                # Dépendances et scripts
+├── .env                        # Variables d'environnement (à créer)
+├── .gitignore                  # Ignorer node_modules, .env, sessions/, .wwebjs_cache/
+├── modules/
+│   ├── MessagePreprocessor.js  # Détection et nettoyage des questions
+│   ├── LLMInterface.js         # Interface avec l'API Gemini
+│   ├── ResponseFormatter.js    # Mise en forme des réponses WhatsApp
+│   ├── LoggerDB.js             # Journalisation MongoDB des interactions
+│   └── ArcCloudInterface.js    # Interface avec l'API ArcCloud (reconnaissance audio)
+├── test/
+│   └── test-modules.js         # Tests unitaires des modules
+├── start.bat                   # Script de démarrage Windows
+├── start-replit.sh             # Script de démarrage pour Replit
+├── replit.nix                  # Configuration Nix pour Replit (Chromium)
+└── .replit                     # Configuration Replit
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 1 :  package.json 
+// json
+{
+  "name": "whatsapp-quiz-bot",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test/test-modules.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.3.1",
+    "mongodb": "^7.1.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.34.7"
+  }
+}
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 2 :  index.js  — Point d'entrée principal
+Fonctionnalités à implémenter :
+A. Résolution du chemin Chromium
+- Créer une fonction  resolveChromiumPath()  qui cherche Chromium/Chrome dans cette ordre :
+1.  process.env.PUPPETEER_EXECUTABLE_PATH 
+2.  process.env.CHROME_BIN 
+3.  process.env.CHROMIUM_PATH 
+4. Chemins Windows classiques (Program Files Chrome et Edge)
+5. Chemins Linux classiques (/usr/bin/chromium-browser, etc.)
+6. Chemin Nix (/nix/store/chromium/bin/chromium)
+7. Chemin du navigateur caché de Puppeteer via  require('puppeteer').executablePath() 
+- Retourner  null  si aucun trouvé
+B. Nettoyage de session
+- Au démarrage, toujours supprimer les dossiers  sessions/  et  .wwebjs_cache/  et le fichier  qr-code.png  (s'ils existent)
+- Utiliser une fonction  removeProjectPath(targetPath)  qui vérifie que le chemin est bien à l'intérieur du projet (sécurité) avant de supprimer
+- Puis recréer le dossier  sessions/ 
+- Cela force un nouveau QR à chaque démarrage
+C. Configuration du client WhatsApp
+// javascript
+const client = new Client({
+    authStrategy: new LocalAuth({
+        clientId: 'quiz-bot-session',
+        dataPath: sessionsDir  // chemin vers sessions/
+    }),
+    puppeteer: {
+        headless: true,
+        executablePath: chromiumPath || undefined,
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--no-first-run',
+            '--disable-extensions'
+        ],
+        timeout: 60000
+    }
+});
+D. États du bot (variables globales)
+// javascript
+let isReady = false;        // Client WhatsApp connecté
+let isQuizMode = false;     // Mode quiz (répond aux questions)
+let isStealthMode = false;  // Mode furtif (affiche dans la console seulement, n'envoie pas sur WhatsApp)
+let isBTMode = false;       // Mode BT (audio → anime)
+let isIDMode = false;       // Mode ID (image → identification)
+let targetedUserId = null;  // ID d'utilisateur ciblé (si actif)
+E. Menu des commandes
+Fonction  printMenu()  qui retourne :
+📚 *Menu des commandes*
+.nexton  → Active le mode quiz
+.nextons → Désactive le mode quiz
+.lesgo   → Active le mode stealth
+.bien    → Désactive le mode stealth
+.bt      → Active le mode BT (audio -> anime)
+.rt      → Désactive le mode BT
+.id      → Active le mode ID (image)
+.rd      → Désactive le mode ID
+next     → Active le ciblage (reply/mention)
+nx       → Désactive le ciblage
+.menu    → Affiche cette aide
+F. Fonctions utilitaires
+ isAudioLike(mimeType)  — retourne vrai si le  mimeType  commence par  audio/  ou contient  ogg ,  mp3 ,  mpeg .
+ isImageLike(mimeType)  — retourne vrai si le  mimeType  commence par  image/ .
+ normalizeChatId(id)  — normalise l'ID d'un chat en chaîne de caractères. Gère les cas où  id  est :
+- Déjà une string
+- Un objet avec  _serialized 
+- Un objet avec  user  et  server  → retourne  ${user}@${server} 
+ downloadMediaWithRetry(message, maxRetries = 3)  — télécharge un média avec jusqu'à 3 tentatives et un délai progressif (1500ms * tentative). Log chaque tentative échouée. Retourne  null  si toutes échouent.
+ tryReact(client, message, emoji)  — essaie d'ajouter une réaction au message :
+1. D'abord avec  message.react(emoji)  (méthode de la librairie)
+2. Si échec, fallback via  client.pupPage.evaluate()  qui accède directement au Store WhatsApp Web :
+// javascript
+window.Store?.Msg?.get(msgId)
+window.Store?.SendReaction?.sendReactionToMessage(msg, reaction)
+Log le résultat.
+ resolveTargetFromCommand(message)  — détermine l'ID cible à partir d'un message commande ("next") :
+1. Essayer  message.hasQuotedMsg()  →  message.getQuotedMessage()  → extraire  author  ou  from 
+2. Essayer  message.getMentions()  → premier mentionné
+3. Essayer  message.mentionedIds 
+4. Fallback via  message._data  brut :
+-  _data.quotedMsg  → extraire  participant ,  from ,  sender.id 
+-  _data.quotedParticipant 
+-  _data.mentionedJidList 
+5. Retourner  null  si rien trouvé
+ generateFallbackAnswer(question)  — réponses locales codées en dur (fallback sans IA). Liste des questions/reponses connues (One Piece, Code Geass, Death Note, Black Clover, JoJo, Vinland Saga, Tokyo Ghoul, etc.). Retourne  null  si pas de correspondance.
+G. Gestionnaire QR (client.on('qr'))
+Afficher un cadre décoratif dans la console :
+╔════════════════════════════════════════════════╗
+║         SCAN THIS QR CODE WITH YOUR          ║
+║            WHATSAPP TO LOG IN                ║
+╚════════════════════════════════════════════════╝
+Générer le QR avec  qrcodeTerminal.generate(qr, { small: true }) .
+Ne pas afficher si  isReady  est déjà vrai.
+H. Gestionnaire Ready (client.on('ready'))
+- Mettre  isReady = true 
+- Afficher un message de bienvenue stylisé
+I. Gestionnaire des commandes propriétaire (client.on('message_create'))
+Écouter uniquement les messages de l'utilisateur ( message.fromMe ) et ignorer les statuts.
+Commandes à gérer (avec reactions ❤️ pour confirmation) :
+-  .nexton  →  isQuizMode = true , envoyer "UwU" dans le chat
+-  .nextons  →  isQuizMode = false , envoyer "UwU" dans le chat
+-  .lesgo  →  isStealthMode = true , reaction ❤️
+-  .bien  →  isStealthMode = false , reaction ❤️
+-  .bt  →  isBTMode = true , reaction ❤️
+-  .rt  →  isBTMode = false , reaction ❤️
+-  .id  →  isIDMode = true , reaction ❤️
+-  .rd  →  isIDMode = false , reaction ❤️
+-  .menu  → envoyer le menu dans le chat
+-  next  → résoudre la cible avec  resolveTargetFromCommand() , stocker dans  targetedUserId 
+-  nx  → mettre  targetedUserId = null 
+J. Gestionnaire des messages reçus (client.on('message'))
+Ignorer les messages de l'utilisateur ( fromMe ) et les statuts.
+Logique :
+1. Si aucun mode actif ( !isQuizMode && !isStealthMode && !isBTMode && !isIDMode ) → ignorer
+2. Si  targetedUserId  est défini et que l'expéditeur ne correspond pas → ignorer
+3. Mode BT : si  isBTMode && message.hasMedia  :
+- Télécharger le média
+- Si c'est un audio → appeler  arcCloudInterface.identifySong(buffer) 
+- Si identification réussie → appeler  llmInterface.generateAnimeFromSong(trackInfo) 
+- Formater avec  responseFormatter.format(response, 'bt_mode') 
+- Si mode stealth → logger seulement en console
+- Sinon → envoyer sur WhatsApp
+- Logger l'interaction dans MongoDB
+4. Mode ID : si  isIDMode && message.hasMedia  :
+- Télécharger le média
+- Si c'est une image → appeler  llmInterface.generateIdentificationFromImage(media.data, media.mimetype, userInstruction) 
+- Formater avec  responseFormatter.format(response, 'id_mode') 
+- Même logique stealth/envoi/logger
+5. Mode Quiz/Stealth (questions textuelles) :
+- Vérifier si c'est une question via  messagePreprocessor.isQuestion(text) 
+- Si pas une question → ignorer
+- Traiter avec  messagePreprocessor.process(text)  → extraire la question et son type
+- Essayer d'abord  generateFallbackAnswer(question) 
+- Si pas de fallback → appeler  llmInterface.generateResponse(question, questionType) 
+- Formater avec  responseFormatter.format(response, questionType) 
+- Si mode stealth → logger en console seulement
+- Sinon → envoyer sur WhatsApp
+- Logger dans MongoDB
+Gestion des erreurs : Si le traitement échoue et que le mode quiz est actif, envoyer "Nx" comme réponse de secours.
+K. Gestionnaire de déconnexion
+- Sur  auth_failure  : logger et mettre  isReady = false 
+- Sur  disconnected  : réinitialiser tous les états à false, attendre 5s, puis  client.initialize() 
+L. Gestion des rejets non gérés
+- Sur  unhandledRejection , si le message contient "Execution context was destroyed", "Target closed" ou "Session closed" : attendre 5s et réinitialiser le client
+M. Arrêt gracieux
+- Sur  SIGINT  : fermer la connexion MongoDB avec  loggerDB.close()  puis  process.exit(0) 
+N. Démarrage
+// javascript
+(async () => {
+    console.log('🚀 Starting WhatsApp Quiz Bot...');
+    await loggerDB.connect();
+    client.initialize();
+})();
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 3 :  modules/MessagePreprocessor.js 
+Classe  MessagePreprocessor  avec :
+Patterns de quiz header (en-têtes de quiz) :
+-  🔲 *NomAnime ChiffreSuperscript*  (ex: 🔲 One Piece ¹²)
+-  *🎯 質問 22*  (format japonais)
+-  *🅀12* 
+Patterns de questions numérotées (liste exhaustive) :
+-  1- ,  1. ,  1) ,  Q1- ,  Q1. ,  Question 1 
+- Avec variantes bold ( *1.* )
+-  №1 ,  《1》 ,  Q1°| ,  «1» 
+- Formats japonais :  質問 1 
+- Toutes les variantes avec backticks et underscores
+Méthodes :
+-  isQuizHeader(text)  → teste si le texte correspond à un pattern d'en-tête
+-  isQuestion(text)  → si texte < 3 caractères → false. Vérifie quiz header OU patterns numérotés
+-  extractAnimeFromHeader(text)  → extrait le nom de l'anime depuis  🔲 *NomAnimeSuperscript* 
+-  detectQuestionType(text)  → retourne  'anime_manga'  si c'est un quiz header, sinon  'general_knowledge' 
+-  process(text)  → nettoyage complet :
+- Si quiz header : extrait l'anime, supprime les lignes d'en-tête, nettoire les  *  et  «»  et  ●  des lignes suivantes, combine le tout. Si un anime est extrait, préfixe la question avec  [NomAnime] 
+- Sinon : supprime les  *  de début/fin
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 4 :  modules/LLMInterface.js 
+Classe  LLMInterface  avec :
+Configuration :
+- Clé API :  process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY 
+- Modèle :  process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite-preview' 
+- URL base :  https://generativelanguage.googleapis.com/v1beta/models 
+Méthodes :
+ generateResponse(question, questionType)  :
+- Construire un prompt via  constructPrompt(question, questionType) 
+- Appeler  callGemini(prompt) 
+- Si pas de réponse ou réponse incertaine → retourner  'Nx' 
+- Retourner la réponse nettoyée
+ callGemini(prompt)  :
+- Transforme le prompt en  [{ text: prompt }] 
+- Appelle  callGeminiParts(parts) 
+ callGeminiParts(parts)  :
+- Construit l'URL :  ${baseUrl}/${model}:generateContent?key=${apiKey} 
+- Requête POST avec fetch
+-  generationConfig: { temperature: 0.2, maxOutputTokens: 2500 } 
+- Log le temps de réponse
+- Extrait le texte de  data.candidates[0].content.parts[0].text 
+- Gère les erreurs HTTP (log le temps si KO)
+ generateAnimeFromSong(trackInfo)  :
+- Construit un prompt via  constructBtPrompt(trackInfo) 
+- Appelle Gemini avec le prompt
+- Retourne le nom de l'anime ou 'Nx'
+ generateIdentificationFromImage(base64Data, mimeType, userInstruction)  :
+- Construit un prompt via  constructIdPrompt(userInstruction) 
+- Appelle  callGeminiParts  avec un tableau de 2 parts :
+1.  { text: prompt } 
+2.  { inline_data: { mime_type, data: base64Data } } 
+- Retourne l'identification ou 'Nx'
+Prompts système :
+Prompt général ( constructPrompt ) :
+[Instructions globales : répondre ultra-concis, vérifier wiki, pas de sources, pas de citations, juste réponses ultra-courtes]
+ 
+Tu es un assistant de recherche. Règles absolues :
+1. Réponses ultra-courtes uniquement — juste la réponse, rien d'autre
+2. Pas de sources, pas de liens, pas de guillemets
+3. Pas de point à la fin de la réponse
+4. Pour les questions sur des animes/mangas : vérifie toujours l'information sur le wiki dédié (fandom.com ou wiki officiel de l'anime). Si l'information n'y figure pas ou si tu n'es pas certain, réponds exactement : Nx
+5. Si tu ne connais pas la réponse ou si tu n'es pas sûr : réponds exactement : Nx
+6. Exemples de format : "Pikachu, Racaillou" ou "Sasuke" ou "Vrai" — jamais de phrases longues
+7. Si on te demande ce que quelqu'un a dit : donne juste le contenu, sans guillemets
+8. Si le message reçu n'est pas une réponse exploitable (hors sujet, bruit, ambigu, incomplet), réponds exactement : l'information n'y figure pas
+ 
+Question : ${question}
+Prompt BT ( constructBtPrompt ) :
+[Mode BT]
+Tu dois déterminer l'anime, la serie novelas ou le dessin anime (cartoon) associé à une musique identifiée.
+Règles absolues :
+1. Répondre ultra-court : uniquement le nom de l'anime complet (ex: "Mashle: Magic and Muscles")
+2. Aucun commentaire, aucune explication, aucune source
+3. Donne toujours le nom de l'anime en francais si possible
+4. Si c'est ambigu, non-anime, ou incertain : répondre exactement Nx
+5. Pas de point final
+ 
+Musique détectée :
+- Titre: ${song}
+- Artiste: ${artist}
+- Album: ${album}
+- Score ArcCloud: ${score}
+Prompt ID ( constructIdPrompt ) :
+[Mode ID]
+Tu dois identifier à partir d'une image.
+Règles absolues :
+1. Réponse ultra-courte, directe, sans explication
+2. Respecter la consigne utilisateur si elle existe (ex: nom du personnage, équipage+prime, oeuvre/verse)
+3. Si la consigne n'existe pas, donner l'identité la plus probable du personnage ou de l'oeuvre
+4. Si incertain : répondre exactement Nx
+5. Pas de point final
+ 
+Consigne utilisateur : ${userInstruction || 'Aucune'}
+ isUncertainResponse(response)  — détecte si la réponse exprime de l'incertitude (regex insensibles à la casse) :
+-  ^nx$ 
+- Phrases en français : "l'information ne figure pas", "je ne sais pas", "je ne suis pas sûr", "information non disponible", "pas mentionné", "non mentionné", "introuvable"
+- Phrases en anglais : "don't know", "not sure", "unsure", "can't determine", "unable to", "no information", "not mentioned", "not found"
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 5 :  modules/ResponseFormatter.js 
+Classe  ResponseFormatter  avec méthode  format(response, questionType)  :
+- Si réponse === 'Nx' → retourner 'Nx'
+- Nettoyer les espaces
+- Supprimer le point final si présent
+- Tronquer à 4000 caractères max
+- Retourner la réponse formatée
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 6 :  modules/LoggerDB.js 
+Classe  LoggerDB  avec :
+Configuration :
+-  uri  :  process.env.MONGODB_URI || 'mongodb://localhost:27017/whatsapp_quiz_bot' 
+-  collectionName  :  'interactions' 
+ connect()  :
+- Créer un client MongoDB avec options TLS (pour MongoDB Atlas) :
+// javascript
+{
+    tls: true,
+    tlsInsecure: false,
+    serverSelectionTimeoutMS: 5000,
+    socketTimeoutMS: 45000
+}
+- Gérer les erreurs : si la connexion échoue, logger l'erreur, mettre  this.db = null  et continuer (le bot ne doit pas planter sans MongoDB)
+ logInteraction(interactionData)  :
+- Si  this.db  est null → logger et retourner
+- Insérer dans la collection :  question ,  answer ,  questionType ,  timestamp ,  sender ,  createdAt 
+ getHistory(limit = 10)  : retourne les N dernières interactions triées par date décroissante
+ close()  : ferme la connexion MongoDB
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 7 :  modules/ArcCloudInterface.js 
+Classe  ArcCloudInterface  avec :
+Configuration :
+-  host  :  process.env.ACR_HOST || process.env.ARCCLOUD_HOST || process.env.ACRCLOUD_HOST 
+-  accessKey  :  process.env.ACR_ACCESS_KEY || process.env.ARCCLOUD_ACCESS_KEY || process.env.ACRCLOUD_ACCESS_KEY 
+-  accessSecret  :  process.env.ACR_ACCESS_SECRET || process.env.ARCCLOUD_ACCESS_SECRET || process.env.ACRCLOUD_ACCESS_SECRET 
+-  endpointPath  :  '/v1/identify' 
+ isConfigured()  : vérifie que host, accessKey et accessSecret sont tous définis
+ createSignature(dataType, signatureVersion, timestamp)  :
+- Créer la signature HMAC-SHA1 selon le format ArcCloud :
+POST
+/v1/identify
+{accessKey}
+{dataType}
+{signatureVersion}
+{timestamp}
+- Signer avec  crypto.createHmac('sha1', accessSecret) 
+- Retourner en base64
+ identifySong(mediaBuffer)  :
+1. Vérifier la configuration
+2. Générer timestamp, signature
+3. Créer un FormData avec :
+-  sample  : le buffer audio en Blob
+-  sample_bytes  : taille du buffer
+-  access_key 
+-  data_type : 'audio'
+-  signature_version : '1'
+-  signature 
+-  timestamp 
+4. Envoyer POST à  https://${host}${endpointPath} 
+5. Extraire les infos avec  extractTrackInfo(data) 
+ extractTrackInfo(data)  :
+- Vérifier  status.code === 0 
+- Extraire  music[0]  de  metadata.music 
+- Retourner  { title, artist, album, score }  (null si manquant)
+────────────────────────────────────────────────────────────────────────────────
+📄 Fichier 8 :  test/test-modules.js 
+Tests unitaires simples pour :
+1. MessagePreprocessor : tester la détection de questions, les types, le processing sur plusieurs messages d'exemple
+2. ResponseFormatter : tester le formatage de différentes réponses (avec et sans point, 'Nx')
+3. Ignorer les tests LLMInterface car nécessitent une clé API
+────────────────────────────────────────────────────────────────────────────────
+🔐 Variables d'environnement ( .env )
+# Obligatoire
+GOOGLE_API_KEY=ta_clé_api_gemini
+MONGODB_URI=ta_chaine_de_connexion_mongodb
+ 
+# Optionnel
+GEMINI_MODEL=gemini-3.1-flash-lite-preview
+ 
+# ArcCloud (obligatoire pour le mode BT)
+ARCCLOUD_HOST=identify-eu-west-1.acrcloud.com
+ARCCLOUD_ACCESS_KEY=ta_clé_acrcloud
+ARCCLOUD_ACCESS_SECRET=ton_secret_acrcloud
+ 
+# Chemin Chromium (optionnel)
+PUPPETEER_EXECUTABLE_PATH=/chemin/vers/chromium
+────────────────────────────────────────────────────────────────────────────────
+📝 Commandes utilisateur
+┌──────────┬─────────────────────────────────────────────────────────────────────────┐
+│ Commande │ Action                                                                  │
+├──────────┼─────────────────────────────────────────────────────────────────────────┤
+│ .nexton  │ Activer le mode quiz                                                    │
+│ .nextons │ Désactiver le mode quiz                                                 │
+│ .lesgo   │ Activer le mode stealth (log console seulement)                         │
+│ .bien    │ Désactiver le mode stealth                                              │
+│ .bt      │ Activer le mode BT (audio → anime)                                      │
+│ .rt      │ Désactiver le mode BT                                                   │
+│ .id      │ Activer le mode ID (image → identification)                             │
+│ .rd      │ Désactiver le mode ID                                                   │
+│ next     │ Cibler un utilisateur (en répondant à son message ou en le mentionnant) │
+│ nx       │ Désactiver le ciblage                                                   │
+│ .menu    │ Afficher le menu d'aide                                                 │
+└──────────┴─────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────
+⚙️ Comportements importants à respecter
+1. Session WhatsApp : La session est réinitialisée à chaque démarrage (suppression des dossiers) pour forcer l'affichage du QR code
+2. Détection de questions : Très tolérante — détecte les formats quiz anime (🔲), les questions numérotées (1., Q1, etc.), et les questions simples
+3. Fallback IA : Si Gemini ne répond pas ou répond "je ne sais pas" → réponse "Nx"
+4. Fallback local : Certaines questions ont des réponses codées en dur avant d'appeler l'IA
+5. Mode furtif : Le bot peut être configuré pour ne jamais envoyer de messages (stealth mode) — tout est loggé en console seulement
+6. Mode BT : Télécharge le message audio, l'envoie à ArcCloud pour l'identifier, puis demande à Gemini de trouver l'anime associé
+7. Mode ID : Extrait l'image, l'envoie à Gemini avec vision pour identifier le personnage ou l'œuvre
+8. Ciblage : Permet de ne répondre qu'à un utilisateur spécifique (par reply ou mention)
+9. Auto-reconnexion : En cas de déconnexion ou de crash de la page WhatsApp, le bot se réinitialise automatiquement après 5 secondes
+10. Réactions : Essaie d'abord la méthode standard, puis utilise un fallback direct sur le Store WhatsApp Web
+────────────────────────────────────────────────────────────────────────────────
+🚀 Commandes pour démarrer
+// bash
+# Installation
+npm install
+ 
+# Démarrage
+npm start
+ 
+# Tests
+npm test
