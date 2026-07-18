@@ -1,0 +1,6 @@
+node_modules/
+sessions/
+.wwebjs_cache/
+qr-code.png
+.env
+*.log

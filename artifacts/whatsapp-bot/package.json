@@ -1,0 +1,17 @@
+{
+  "name": "@workspace/whatsapp-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp Quiz Bot powered by Google Gemini AI",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test/test-modules.js",
+    "dev": "node index.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.3.1",
+    "mongodb": "^6.17.0",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.26.1-alpha.3"
+  }
+}
