@@ -382,14 +382,19 @@ client.on('message', async (message) => {
         if (senderId !== targetedUserId) return;
     }
 
-    const chat = await message.getChat();
     const text = (message.body || '').trim();
 
     try {
         // ── BT Mode: audio → anime ──────────────────────────────────────────
         if (isBTMode && message.hasMedia) {
+            // Ignore stickers and non-audio types early, before downloading
+            if (message.type === 'sticker') return;
+
             const media = await downloadMediaWithRetry(message);
-            if (!media) return;
+            if (!media) {
+                console.warn('[BT] Media download failed after retries');
+                return;
+            }
 
             if (!isAudioLike(media.mimetype)) return;
 
@@ -425,12 +430,18 @@ client.on('message', async (message) => {
 
         // ── ID Mode: image → identification ─────────────────────────────────
         if (isIDMode && message.hasMedia) {
+            // Stickers are image/webp but should not be processed
+            if (message.type === 'sticker') return;
+
             const media = await downloadMediaWithRetry(message);
-            if (!media) return;
+            if (!media) {
+                console.warn('[ID] Media download failed after retries');
+                return;
+            }
 
             if (!isImageLike(media.mimetype)) return;
 
-            console.log('[ID] Image received, identifying...');
+            console.log(`[ID] Image received (${media.mimetype}), identifying...`);
             const userInstruction = text || null;
             const response = await llmInterface.generateIdentificationFromImage(
                 media.data,
@@ -523,11 +534,22 @@ client.on('disconnected', async (reason) => {
 // ─── Unhandled rejection recovery ────────────────────────────────────────────
 process.on('unhandledRejection', async (reason) => {
     const msg = String(reason?.message || reason || '');
-    if (
+
+    // Puppeteer page-evaluation errors (e.g. "r: r") are cosmetic — they come
+    // from whatsapp-web.js internally and do NOT mean the session is dead.
+    // Only reinitialize on confirmed fatal browser/session errors.
+    const isFatal =
         msg.includes('Execution context was destroyed') ||
         msg.includes('Target closed') ||
-        msg.includes('Session closed')
-    ) {
+        msg.includes('Session closed');
+
+    const isPuppeteerNoise =
+        msg === 'r' ||
+        msg === 'r: r' ||
+        msg.includes('at #evaluate') ||
+        (msg.length < 10 && /^[a-z]/.test(msg)); // single-letter Puppeteer errors
+
+    if (isFatal) {
         console.warn('[RECOVERY] Browser context lost, reinitializing in 5s...');
         await new Promise(r => setTimeout(r, 5000));
         try {
@@ -535,9 +557,10 @@ process.on('unhandledRejection', async (reason) => {
         } catch (err) {
             console.error('[RECOVERY] Reinitialization failed:', err.message);
         }
-    } else {
+    } else if (!isPuppeteerNoise) {
         console.error('[UNHANDLED REJECTION]', reason);
     }
+    // Puppeteer noise → silently swallowed
 });
 
 // ─── Graceful shutdown ────────────────────────────────────────────────────────
