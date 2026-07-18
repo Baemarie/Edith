@@ -79,6 +79,12 @@ function cleanupSession() {
     console.log('[STARTUP] Session cleanup complete. Fresh start.');
 }
 
+function hasExistingSession() {
+    // LocalAuth saves session under sessions/<clientId>/Default/
+    const sessionPath = path.join(sessionsDir, 'session-quiz-bot-session');
+    return fs.existsSync(sessionPath);
+}
+
 // ─── Bot state ────────────────────────────────────────────────────────────────
 let isReady = false;
 let isQuizMode = false;
@@ -235,7 +241,13 @@ function generateFallbackAnswer(question) {
 }
 
 // ─── Client setup ─────────────────────────────────────────────────────────────
-cleanupSession();
+// Only wipe session if there's none saved — preserve existing session to skip QR
+if (!hasExistingSession()) {
+    cleanupSession();
+} else {
+    console.log('[STARTUP] Existing session found — will reuse (no QR needed)');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+}
 const chromiumPath = resolveChromiumPath();
 if (chromiumPath) {
     console.log(`[CHROMIUM] Using: ${chromiumPath}`);
@@ -258,20 +270,17 @@ const client = new Client({
             '--disable-gpu',
             '--no-first-run',
             '--disable-extensions',
-            // Speed-up flags — reduce background work Chrome does on startup
-            '--disable-background-networking',
+            // Reduce unnecessary Chrome overhead without blocking WhatsApp Web networking
             '--disable-background-timer-throttling',
             '--disable-client-side-phishing-detection',
             '--disable-default-apps',
             '--disable-hang-monitor',
             '--disable-popup-blocking',
             '--disable-prompt-on-repost',
-            '--disable-sync',
             '--disable-translate',
-            '--metrics-recording-only',
-            '--no-pings',
             '--safebrowsing-disable-auto-update',
             '--mute-audio',
+            '--window-size=1280,720',
         ],
         timeout: 120000, // 2 min — WhatsApp Web can be slow to initialize
     },
@@ -305,27 +314,35 @@ client.on('message_create', async (message) => {
 
     if (body === '.nexton') {
         isQuizMode = true;
+        console.log('[MODE] Quiz mode activé');
         await message.reply('UwU');
     } else if (body === '.nextons') {
         isQuizMode = false;
+        console.log('[MODE] Quiz mode désactivé');
         await message.reply('UwU');
     } else if (body === '.lesgo') {
         isStealthMode = true;
+        console.log('[MODE] Stealth mode activé');
         await tryReact(client, message, '❤️');
     } else if (body === '.bien') {
         isStealthMode = false;
+        console.log('[MODE] Stealth mode désactivé');
         await tryReact(client, message, '❤️');
     } else if (body === '.bt') {
         isBTMode = true;
+        console.log('[MODE] BT mode activé (audio → anime)');
         await tryReact(client, message, '❤️');
     } else if (body === '.rt') {
         isBTMode = false;
+        console.log('[MODE] BT mode désactivé');
         await tryReact(client, message, '❤️');
     } else if (body === '.id') {
         isIDMode = true;
+        console.log('[MODE] ID mode activé (image → identification)');
         await tryReact(client, message, '❤️');
     } else if (body === '.rd') {
         isIDMode = false;
+        console.log('[MODE] ID mode désactivé');
         await tryReact(client, message, '❤️');
     } else if (body === '.menu') {
         await message.reply(printMenu());
@@ -333,13 +350,13 @@ client.on('message_create', async (message) => {
         const target = await resolveTargetFromCommand(message);
         targetedUserId = target;
         if (target) {
-            console.log(`[TARGET] Now targeting: ${target}`);
+            console.log(`[TARGET] Ciblage défini sur : ${target}`);
         } else {
-            console.log('[TARGET] Could not resolve target from message');
+            console.log('[TARGET] Impossible de résoudre la cible (reply ou mention requis)');
         }
     } else if (body === 'nx') {
         targetedUserId = null;
-        console.log('[TARGET] Targeting disabled');
+        console.log('[TARGET] Ciblage désactivé');
     }
 });
 
@@ -481,7 +498,9 @@ client.on('message', async (message) => {
 // ─── Auth failure & disconnect ────────────────────────────────────────────────
 client.on('auth_failure', (msg) => {
     console.error('[AUTH] Authentication failure:', msg);
+    console.log('[AUTH] Wiping corrupted session so next restart shows a fresh QR...');
     isReady = false;
+    try { cleanupSession(); } catch (_) {}
 });
 
 client.on('disconnected', async (reason) => {
