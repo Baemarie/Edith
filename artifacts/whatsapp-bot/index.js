@@ -132,46 +132,22 @@ function normalizeChatId(id) {
     return String(id);
 }
 
-async function downloadMediaWithRetry(message, maxRetries = 2) {
-    // 1. Essayer la méthode Puppeteer (whatsapp-web.js natif)
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        try {
-            const media = await message.downloadMedia();
-            if (media) return media;
-        } catch (err) {
-            console.warn(`[MEDIA] Puppeteer attempt ${attempt}/${maxRetries} failed: ${err.message}`);
-            if (attempt < maxRetries) {
-                await new Promise(r => setTimeout(r, 1000 * attempt));
-            }
-        }
-    }
-
-    // 2. Fallback : téléchargement + décryptage direct en Node.js (bypass Chrome)
-    console.log('[MEDIA] Puppeteer failed — trying direct Node.js download...');
-    const media = await downloadMediaDirect(message);
-    if (media) return media;
-
-    return null;
+async function downloadMediaWithRetry(message) {
+    // Téléchargement direct Node.js — bypass Puppeteer/Chrome (trop instable sur v98)
+    return await downloadMediaDirect(message);
 }
 
 async function tryReact(client, message, emoji) {
     try {
         await message.react(emoji);
-        console.log(`[REACT] Reacted with ${emoji} (native)`);
     } catch (err) {
-        console.warn(`[REACT] Native react failed, trying fallback:`, err.message);
         try {
             const msgId = message.id._serialized || message.id;
             await client.pupPage.evaluate(async (id, reaction) => {
                 const msg = window.Store?.Msg?.get(id);
-                if (msg) {
-                    await window.Store?.SendReaction?.sendReactionToMessage(msg, reaction);
-                }
+                if (msg) await window.Store?.SendReaction?.sendReactionToMessage(msg, reaction);
             }, msgId, emoji);
-            console.log(`[REACT] Reacted with ${emoji} (fallback)`);
-        } catch (fallbackErr) {
-            console.error(`[REACT] Fallback also failed:`, fallbackErr.message);
-        }
+        } catch (_) {}
     }
 }
 
@@ -373,14 +349,6 @@ client.on('message', async (message) => {
     if (message.fromMe) return;
     if (message.isStatus) return;
 
-    // Always log incoming messages to console for monitoring
-    const senderRaw = message.author || message.from || 'unknown';
-    const sender = normalizeChatId(senderRaw);
-    const preview = message.hasMedia
-        ? `[MEDIA: ${message.type}]`
-        : (message.body || '').substring(0, 120);
-    console.log(`[MSG] from=${sender} | ${preview}`);
-
     const anyModeActive = isQuizMode || isStealthMode || isBTMode || isIDMode;
     if (!anyModeActive) return;
 
@@ -406,23 +374,22 @@ client.on('message', async (message) => {
 
             if (!isAudioLike(media.mimetype)) return;
 
-            console.log('[BT] Audio received, identifying song...');
             const buffer = Buffer.from(media.data, 'base64');
             const trackInfo = await arcCloudInterface.identifySong(buffer);
 
             let response;
             if (trackInfo) {
-                console.log(`[BT] Song identified: ${trackInfo.title} - ${trackInfo.artist}`);
+                console.log(`[BT] "${trackInfo.title}" — ${trackInfo.artist}`);
                 response = await llmInterface.generateAnimeFromSong(trackInfo);
             } else {
-                console.log('[BT] Could not identify song');
                 response = 'Nx';
             }
 
             const formatted = responseFormatter.format(response, 'bt_mode');
+            console.log(`[BT] → ${formatted}`);
 
             if (isStealthMode) {
-                console.log(`[STEALTH/BT] Answer: ${formatted}`);
+                console.log(`[STEALTH]`);
             } else {
                 await message.reply(formatted);
             }
@@ -449,7 +416,6 @@ client.on('message', async (message) => {
 
             if (!isImageLike(media.mimetype)) return;
 
-            console.log(`[ID] Image received (${media.mimetype}), identifying...`);
             const userInstruction = text || null;
             const response = await llmInterface.generateIdentificationFromImage(
                 media.data,
@@ -458,9 +424,10 @@ client.on('message', async (message) => {
             );
 
             const formatted = responseFormatter.format(response, 'id_mode');
+            console.log(`[ID] → ${formatted}`);
 
             if (isStealthMode) {
-                console.log(`[STEALTH/ID] Answer: ${formatted}`);
+                console.log(`[STEALTH]`);
             } else {
                 await message.reply(formatted);
             }
@@ -480,19 +447,16 @@ client.on('message', async (message) => {
 
             const { question, questionType } = messagePreprocessor.process(text);
 
-            console.log(`[QUIZ] Question detected (${questionType}): ${question.substring(0, 80)}...`);
-
             let response = generateFallbackAnswer(question);
-            if (response) {
-                console.log(`[QUIZ] Fallback answer: ${response}`);
-            } else {
+            if (!response) {
                 response = await llmInterface.generateResponse(question, questionType);
             }
 
             const formatted = responseFormatter.format(response, questionType);
+            console.log(`[QUIZ] Q: ${question.substring(0, 60)} → ${formatted}`);
 
             if (isStealthMode) {
-                console.log(`[STEALTH] Answer: ${formatted}`);
+                console.log(`[STEALTH]`);
             } else {
                 await message.reply(formatted);
             }

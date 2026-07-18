@@ -106,7 +106,6 @@ async function downloadMediaDirect(message) {
             return null;
         }
 
-        console.log(`[MEDIA-DIRECT] Téléchargement direct : ${url.substring(0, 70)}...`);
         const encryptedBuffer = await fetchBuffer(url);
 
         const decrypted = decryptMedia(encryptedBuffer, d.mediaKey, message.type);
@@ -117,7 +116,7 @@ async function downloadMediaDirect(message) {
             filename: d.filename || null,
         };
     } catch (err) {
-        console.error('[MEDIA-DIRECT] Échec :', err.message);
+        console.error('[MEDIA] Téléchargement échoué :', err.message);
         return null;
     }
 }

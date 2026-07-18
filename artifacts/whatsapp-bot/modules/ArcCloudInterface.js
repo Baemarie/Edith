@@ -54,8 +54,6 @@ class ArcCloudInterface {
 
         try {
             const url = `https://${this.host}${this.endpointPath}`;
-            console.log(`[ARCCLOUD] Sending audio to ${url}...`);
-
             const response = await fetch(url, {
                 method: 'POST',
                 body: formData,
@@ -76,7 +74,6 @@ class ArcCloudInterface {
 
     extractTrackInfo(data) {
         if (!data || data.status?.code !== 0) {
-            console.log('[ARCCLOUD] No match found, status:', data?.status);
             return null;
         }
 

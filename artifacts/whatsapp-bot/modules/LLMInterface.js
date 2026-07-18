@@ -4,7 +4,7 @@
 class LLMInterface {
     constructor() {
         this.apiKey = process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
-        this.model = process.env.GEMINI_MODEL || 'gemini-2.0-flash-lite';
+        this.model = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
         this.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
 
         if (!this.apiKey) {
@@ -104,21 +104,17 @@ Consigne utilisateur : ${userInstruction || 'Aucune'}`;
                 }),
             });
 
-            const elapsed = Date.now() - start;
-
             if (!response.ok) {
                 const errorText = await response.text();
-                console.error(`[LLM] HTTP ${response.status} after ${elapsed}ms:`, errorText);
+                console.error(`[LLM] HTTP ${response.status}:`, errorText.substring(0, 120));
                 return null;
             }
 
             const data = await response.json();
-            console.log(`[LLM] Response in ${elapsed}ms`);
-
             return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
         } catch (err) {
             const elapsed = Date.now() - start;
-            console.error(`[LLM] Request failed after ${elapsed}ms:`, err.message);
+            console.error(`[LLM] Erreur (${elapsed}ms):`, err.message);
             return null;
         }
     }
