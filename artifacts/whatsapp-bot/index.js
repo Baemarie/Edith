@@ -10,6 +10,7 @@ const LLMInterface = require('./modules/LLMInterface');
 const ResponseFormatter = require('./modules/ResponseFormatter');
 const LoggerDB = require('./modules/LoggerDB');
 const ArcCloudInterface = require('./modules/ArcCloudInterface');
+const { downloadMediaDirect } = require('./modules/MediaDecryptor');
 
 // ─── Module instances ────────────────────────────────────────────────────────
 const messagePreprocessor = new MessagePreprocessor();
@@ -131,18 +132,25 @@ function normalizeChatId(id) {
     return String(id);
 }
 
-async function downloadMediaWithRetry(message, maxRetries = 3) {
+async function downloadMediaWithRetry(message, maxRetries = 2) {
+    // 1. Essayer la méthode Puppeteer (whatsapp-web.js natif)
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
             const media = await message.downloadMedia();
             if (media) return media;
         } catch (err) {
-            console.error(`[MEDIA] Download attempt ${attempt}/${maxRetries} failed:`, err.message);
+            console.warn(`[MEDIA] Puppeteer attempt ${attempt}/${maxRetries} failed: ${err.message}`);
             if (attempt < maxRetries) {
-                await new Promise(r => setTimeout(r, 1500 * attempt));
+                await new Promise(r => setTimeout(r, 1000 * attempt));
             }
         }
     }
+
+    // 2. Fallback : téléchargement + décryptage direct en Node.js (bypass Chrome)
+    console.log('[MEDIA] Puppeteer failed — trying direct Node.js download...');
+    const media = await downloadMediaDirect(message);
+    if (media) return media;
+
     return null;
 }
 
